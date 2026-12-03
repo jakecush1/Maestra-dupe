@@ -55,6 +55,15 @@
 
     <div class="dock-inner">
       <div class="dock-side dock-left">
+        <!-- What to listen to: shown where the browser can share a tab's or the screen's sound. -->
+        <label id="sourceField" class="field" hidden>
+          <span>Listen to</span>
+          <select id="source">
+            <option value="mic">Microphone</option>
+            <option value="call">Call</option>
+            <option value="shared">Tab or screen audio</option>
+          </select>
+        </label>
         <label class="field">
           <span>Language</span>
           <select id="language">

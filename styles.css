@@ -292,6 +292,11 @@ body.is-listening .transcript p:last-child::after {
 
 .field select:hover { border-color: #cfd6e2; }
 
+/* Where the browser can share sound there is a third menu, "Listen to". The three sit a
+   little closer, and where they still do not fit in a row, the last moves below. */
+body.has-sources .dock-left { flex-wrap: wrap; gap: 8px; }
+body.has-sources .field select { padding: 0 29px 0 11px; background-position: right 8px center; }
+
 .dock-center {
   display: flex;
   flex-direction: column;

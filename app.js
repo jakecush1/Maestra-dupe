@@ -23,6 +23,26 @@ const MODES = {
 const MODEL_MB = { base: 140, small: 390, turbo: 540 };
 const LOCALES = { en: 'en-US', es: 'es-ES', fr: 'fr-FR', it: 'it-IT' };
 
+// What Parola listens to. A browser that can share a tab's or the computer's sound (Chrome,
+// Edge) can also hear a call: see "Shared sound" below.
+const SOURCES = {
+  mic: {
+    waiting: 'Start speaking. Your words will appear here.',
+    listening: 'Listening…',
+    note: '',
+  },
+  call: {
+    waiting: 'Start talking, or let the others talk. Everyone’s words will appear here.',
+    listening: 'Listening to the call…',
+    note: 'Hears your microphone and the sound you share, so both sides of a call are written down. ',
+  },
+  shared: {
+    waiting: 'Play something in the tab or screen you shared. Its words will appear here.',
+    listening: 'Listening to the shared sound…',
+    note: 'Hears the sound you share, not your microphone. ',
+  },
+};
+
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let gpuAvailable = 'gpu' in navigator;
 
@@ -32,6 +52,8 @@ const el = {
   transcript: $('transcript'),
   language: $('language'),
   mode: $('engine'),
+  source: $('source'),
+  sourceField: $('sourceField'),
   mic: $('mic'),
   status: $('statusText'),
   timer: $('timer'),
@@ -53,6 +75,7 @@ const state = {
   language: 'en',
   mode: gpuAvailable ? 'balanced' : 'fast',
   showTimes: false,
+  source: 'mic', // what to listen to: mic | call | shared (the last two where the browser can share sound)
   items: [], // transcript pieces in order: { id, text, start, end, final, para, el }
   clock: 0, // seconds of audio heard since the transcript was last cleared
   shift: 0, // added to times reported by the engine (set when restoring a transcript)
@@ -73,6 +96,7 @@ function restore() {
     if (!saved) return;
     if (saved.language in LOCALES) state.language = saved.language;
     if (saved.mode in MODES) state.mode = saved.mode;
+    if (saved.source in SOURCES) state.source = saved.source;
     state.showTimes = Boolean(saved.showTimes);
     if (Array.isArray(saved.segments)) {
       state.items = saved.segments
@@ -93,6 +117,7 @@ function save() {
         JSON.stringify({
           language: state.language,
           mode: state.mode,
+          source: state.source,
           showTimes: state.showTimes,
           segments: finals().map(({ text, start, end, para }) => ({ text, start, end, para })),
           elapsed: elapsed(),
@@ -120,7 +145,7 @@ const doneIds = new Set(); // ids that are finished; late previews for them are 
 
 const waitingEl = document.createElement('p');
 waitingEl.className = 'waiting';
-waitingEl.textContent = 'Start speaking. Your words will appear here.';
+waitingEl.textContent = SOURCES.mic.waiting;
 waitingEl.hidden = true;
 el.transcript.before(waitingEl);
 
@@ -318,9 +343,10 @@ function refresh() {
   document.body.classList.toggle('has-text', hasText);
   document.body.classList.toggle('no-meter', activeMode === 'browser');
   waitingEl.hidden = !(active && !hasText);
+  waitingEl.textContent = SOURCES[state.source].waiting;
 
   let text;
-  if (phase === 'listening') text = 'Listening…';
+  if (phase === 'listening') text = SOURCES[state.source].listening;
   else if (phase === 'stopping') text = 'Finishing up…';
   else if (phase === 'starting') text = loading?.text || 'Starting…';
   else if (errorText) text = errorText;
@@ -352,7 +378,7 @@ function refresh() {
     const megabytes = missingSpecs(state.mode).reduce((sum, spec) => sum + MODEL_MB[spec], 0);
     const download = megabytes ? ` One-time ${megabytes} MB download.` : '';
     const tip = state.language !== 'en' && state.mode !== 'best' ? ' Tip: “Best” is noticeably more accurate outside English.' : '';
-    el.privacy.textContent = `${MODES[state.mode].name} runs on your device. Your audio is never uploaded.${download}${tip}`;
+    el.privacy.textContent = `${SOURCES[state.source].note}${MODES[state.mode].name} runs on your device. Your audio is never uploaded.${download}${tip}`;
   }
 }
 
@@ -535,34 +561,47 @@ function onWorkerMessage(engine, data) {
 
 // ------------------------------------------------------------- microphone
 
-let mic = null; // { stream, context, node }
+let mic = null; // { streams, context, node }
 let prebuffer = [];
 
-async function openMic() {
+// Opens what `source` asks for: the microphone, the sound of a shared tab or screen (see
+// "Shared sound" below), or both.
+async function openMic(source = 'mic') {
   if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('insecure'), { name: 'InsecureContext' });
 
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
-  });
-
-  let context;
-  let source;
+  const handle = { streams: [], context: null, node: null };
+  let voice = null;
+  let sound = null;
   try {
-    context = new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: 'interactive' });
-    source = context.createMediaStreamSource(stream);
-  } catch {
-    // Some browsers cannot resample the microphone for us; the worklet will.
-    await context?.close().catch(() => {});
-    context = new AudioContext();
-    source = context.createMediaStreamSource(stream);
-  }
+    // The share window comes first: the browser only opens it straight after a click.
+    if (source !== 'mic') {
+      sound = await openSharedSound();
+      handle.streams.push(sound);
+    }
+    if (source !== 'shared') {
+      voice = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+      });
+      handle.streams.unshift(voice);
+    }
 
-  const handle = { stream, context, node: null };
-  try {
+    let inputs;
+    try {
+      handle.context = new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: 'interactive' });
+      inputs = handle.streams.map((stream) => handle.context.createMediaStreamSource(stream));
+    } catch {
+      // Some browsers cannot resample the microphone for us; the worklet will.
+      await handle.context?.close().catch(() => {});
+      handle.context = new AudioContext();
+      inputs = handle.streams.map((stream) => handle.context.createMediaStreamSource(stream));
+    }
+    const { context } = handle;
+
     await context.audioWorklet.addModule('audio-processor.js');
     const node = new AudioWorkletNode(context, 'capture', { numberOfInputs: 1, numberOfOutputs: 1 });
     const silent = new GainNode(context, { gain: 0 });
-    source.connect(node).connect(silent).connect(context.destination);
+    const heard = sound ? await mixSharedSound(context, voice && inputs[0], inputs.at(-1)) : inputs[0];
+    heard.connect(node).connect(silent).connect(context.destination);
     node.port.onmessage = (event) => onFrame(event.data);
     handle.node = node;
     if (context.state === 'suspended') await context.resume();
@@ -571,20 +610,22 @@ async function openMic() {
     throw error;
   }
 
-  stream.getAudioTracks()[0]?.addEventListener('ended', () => {
-    if (mic === handle && state.phase === 'listening') {
+  const watch = (stream, message) =>
+    stream?.getAudioTracks()[0]?.addEventListener('ended', () => {
+      if (mic !== handle || state.phase !== 'listening') return;
       stop();
-      toast('The microphone was disconnected.');
-    }
-  });
+      toast(message);
+    });
+  watch(voice, 'The microphone was disconnected.');
+  watch(sound, 'Sharing was stopped, so Parola stopped listening.');
   return handle;
 }
 
 function releaseMic(handle = mic) {
   if (!handle) return;
   if (handle.node) handle.node.port.onmessage = null;
-  handle.stream.getTracks().forEach((track) => track.stop());
-  handle.context.close().catch(() => {});
+  for (const stream of handle.streams) stream.getTracks().forEach((track) => track.stop());
+  handle.context?.close().catch(() => {});
   if (handle === mic) mic = null;
 }
 
@@ -618,6 +659,12 @@ function describeError(error) {
       return 'No microphone found. Connect one and try again.';
     case 'NotReadableError':
       return 'Your microphone is busy in another app. Close it and try again.';
+    case 'ShareCancelled':
+      return 'Nothing was shared. Click the microphone and choose the tab or screen the sound comes from.';
+    case 'ShareFailed':
+      return 'Parola couldn’t hear what you shared. Try again, or share a different tab.';
+    case 'NoSharedSound':
+      return 'No sound was shared. Try again, and in the share window pick the tab the call is in and turn on “Also share tab audio”.';
     case 'InsecureContext':
       return 'The microphone needs a secure page. Open this app from http://localhost or https.';
   }
@@ -708,6 +755,7 @@ async function start() {
   await gpuCheck; // may switch the mode if this browser has no usable GPU
   if (run !== runId) return;
   const mode = state.mode;
+  const source = state.source;
   activeMode = mode;
   refresh();
 
@@ -720,7 +768,7 @@ async function start() {
     const modelsReady = ensureModels(mode);
     modelsReady.catch(() => {}); // handled below; avoids a warning if the mic fails first
 
-    const handle = await openMic();
+    const handle = await openMic(source);
     if (run !== runId) return releaseMic(handle);
     mic = handle;
 
@@ -739,6 +787,7 @@ async function start() {
       closingPreview: separateFinal,
     });
     setPhase('listening');
+    if (source !== 'mic') watchSharedSound();
     // Words spoken while a cached model was loading are not lost.
     const early = prebuffer.splice(0);
     if (performance.now() - began < PREBUFFER_MAX_WAIT) early.forEach(sendFrame);
@@ -929,6 +978,97 @@ el.clear.addEventListener('click', () => {
   });
 });
 
+// ------------------------------------------------------------ Shared sound
+
+// On a call, the other people are the sound the computer is playing. Chrome and Edge can
+// hand a page that sound when the person shares a tab (or, where the browser offers it, the
+// whole screen) with its audio. "Call" mixes it with the microphone, so both sides are
+// written down; "Tab or screen audio" hears it alone, for a video or a podcast. Nothing joins
+// the call. The browser also insists on sharing the picture; Parola drops it at once.
+// Safari and Firefox share no sound, and phones cannot share at all, so there the
+// "Listen to" menu stays hidden and Parola hears the microphone only.
+const CAN_SHARE = Boolean(navigator.mediaDevices?.getDisplayMedia) && navigator.userAgentData?.mobile === false;
+const SHARED_QUIET_MS = 15000; // how long the shared sound may stay silent before Parola says so
+
+let sharedHeard = false; // has any sound at all come from what was shared in this session?
+let sharedTimer = 0;
+
+async function openSharedSound() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true, // browsers refuse to share sound alone
+      // What the computer plays is already a clean recording, so it is left as it is.
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+      systemAudio: 'include',
+      selfBrowserSurface: 'exclude',
+    });
+  } catch (error) {
+    console.error('Could not open the shared sound:', error);
+    throw Object.assign(new Error('share'), { name: error?.name === 'NotAllowedError' ? 'ShareCancelled' : 'ShareFailed' });
+  }
+  for (const track of stream.getVideoTracks()) {
+    track.stop();
+    stream.removeTrack(track);
+  }
+  if (!stream.getAudioTracks().length) throw Object.assign(new Error('no sound'), { name: 'NoSharedSound' });
+  return stream;
+}
+
+// Joins the microphone (if there is one) and the shared sound into one signal; see call-mixer.js.
+async function mixSharedSound(context, voice, sound) {
+  await context.audioWorklet.addModule('call-mixer.js');
+  const mixer = new AudioWorkletNode(context, 'call-mixer', { numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [1] });
+  voice?.connect(mixer, 0, 0);
+  sound.connect(mixer, 0, 1);
+  sharedHeard = false;
+  mixer.port.onmessage = ({ data }) => {
+    if (data.mac > 0) sharedHeard = true;
+  };
+  return mixer;
+}
+
+// Sharing the wrong tab sounds exactly like a call where nobody speaks: silence. So when
+// nothing at all has come from it after a while, say so, once.
+function watchSharedSound() {
+  clearTimeout(sharedTimer);
+  const run = runId;
+  sharedTimer = setTimeout(() => {
+    if (sharedHeard || run !== runId || state.phase !== 'listening') return;
+    toast('No sound from what you shared yet. If something is playing, stop and share the tab it plays in, with its audio.');
+  }, SHARED_QUIET_MS);
+}
+
+// Instant is the browser's own speech service, which only ever hears the microphone.
+function fitModeToSource() {
+  const instant = el.mode.querySelector('[value="browser"]');
+  if (instant) instant.disabled = state.source !== 'mic';
+  if (state.source === 'mic' || state.mode !== 'browser') return false;
+  state.mode = 'fast';
+  el.mode.value = state.mode;
+  return true;
+}
+
+if (CAN_SHARE) {
+  el.sourceField.hidden = false;
+  document.body.classList.add('has-sources');
+
+  // Like changing the accuracy: a session that is under way starts again with the new choice.
+  el.source.addEventListener('change', async () => {
+    const wasActive = state.phase === 'listening' || state.phase === 'starting';
+    if (wasActive) stop();
+    await whenIdle();
+    state.source = el.source.value;
+    errorText = '';
+    if (fitModeToSource()) toast('Instant only hears the microphone, so Accuracy is now Fast.');
+    save();
+    refresh();
+    // Not started again by itself: the share window only opens straight after a click on the page.
+    if (wasActive && state.source === 'mic') start();
+    else preload();
+  });
+}
+
 // --------------------------------------------------------------------- boot
 
 // Hide the options this browser cannot run, and say why.
@@ -955,7 +1095,10 @@ function applyCapabilities() {
 }
 
 restore();
+if (!CAN_SHARE) state.source = 'mic';
+el.source.value = state.source;
 applyCapabilities();
+fitModeToSource();
 el.language.value = state.language;
 renderAll();
 gpuCheck.then(preload); // if these models were downloaded before, warm them up so the first click is instant

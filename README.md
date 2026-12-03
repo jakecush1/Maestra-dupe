@@ -41,6 +41,25 @@ Balanced and Best both show a quick grey preview while you talk, then replace it
 
 Instant uses the speech recognition built into Chrome, Edge and Safari. It needs no download, but the browser may send your audio to its provider (Google, in Chrome). The other three settings never upload anything.
 
+## Calls and tab audio
+
+In Chrome and Edge on a computer there is a **Listen to** menu, which chooses what Parola hears.
+
+| Listen to | Parola hears | For |
+| --- | --- | --- |
+| Microphone (default) | Your microphone | Dictating, or people in the room with you |
+| Call | Your microphone and the sound you share | A call: what you say and what the others say |
+| Tab or screen audio | The sound you share, not your microphone | A video, a podcast, a webinar |
+
+For a call, join it as usual, choose **Call** in Parola and click the microphone. The browser asks what to share. Pick the tab the call is in (Google Meet, or Zoom or Teams in the browser) and leave **Also share tab audio** on. Parola does not join the call. The browser shares the picture too, because it will not share sound alone; Parola drops the picture at once and keeps only the sound.
+
+- **A call in its own app** (the Zoom or Teams app) is not in a tab. Share the entire screen with its audio, if your browser offers that; Chrome does on Windows, and on a Mac only in recent versions. Otherwise use the [Mac app](https://github.com/jakecush1/parola-mac-app), which hears the Mac's sound directly.
+- **One transcript:** both sides appear together, in the order they were said. It does not mark who said what.
+- **Headphones are best.** Through the speakers, the microphone hears the other people too, a moment late. Parola then turns the microphone down while they speak, so words you say at the same moment as someone else can be lost. With headphones it notices that the microphone does not hear them and leaves the microphone alone.
+- **Instant is not offered** while listening to a call or a tab: the browser's speech service only hears the microphone.
+- **Safari, Firefox and phones** cannot share sound with a page, so there the menu is not shown.
+- **Tell the people on the call** that you are transcribing it. In many places the law requires that they agree.
+
 ## Browser support
 
 Parola needs WebGPU to run the models on your graphics card. It is developed and tested in Chrome on Apple Silicon. Current versions of Edge and Safari support the same features but have had less testing. In a browser without WebGPU only Fast and Instant are offered, and Fast will be slow.
@@ -65,7 +84,7 @@ During long speech without pauses, text is finalised every 10 to 20 seconds at a
 
 Models run with [Transformers.js](https://github.com/huggingface/transformers.js) on WebGPU. The library is loaded from the jsDelivr CDN and the models from the Hugging Face Hub (`onnx-community/whisper-base`, `whisper-small`, `whisper-large-v3-turbo`, `silero-vad`).
 
-There is no build step and there are no dependencies to install. The whole app is five files:
+There is no build step and there are no dependencies to install. The whole app is six files:
 
 | File | What it does |
 | --- | --- |
@@ -73,6 +92,7 @@ There is no build step and there are no dependencies to install. The whole app i
 | `app.js` | Microphone, transcript, controls |
 | `worker.js` | Voice detection and speech recognition |
 | `audio-processor.js` | Microphone capture |
+| `call-mixer.js` | Joins the microphone and the shared sound into one signal for a call |
 
 ## Put it online for free
 
@@ -88,7 +108,8 @@ Parola is a static site, so any static host works. The live version at <https://
 
 - Accuracy depends on your microphone and how much background noise there is. A headset helps a lot.
 - Whisper is given one language at a time. It does not follow a speaker who switches language mid-sentence.
-- It does not label who is speaking.
+- It does not label who is speaking, on a call either: your words and the others' are one transcript.
+- Listening to calls is checked with simulated sound in Chrome. Sharing a real tab, and a real call, have not been tried.
 - Phones can run it in principle, but the larger models may exceed their memory. Use Fast or Instant there.
 
 ## Credits and licences
